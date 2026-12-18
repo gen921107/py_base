@@ -1,0 +1,129 @@
+name: py_base
+
+# Docker 标准输出日志策略
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+# Python 应用共享配置
+x-python-app: &python-app
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      APP_UID: ${APP_UID:-1000}
+      APP_GID: ${APP_GID:-1000}
+  image: py_base:${APP_VERSION:-latest}
+  user: "0"
+  working_dir: /projects/py_base
+  environment:
+    TZ: Asia/Shanghai
+    PYTHONUNBUFFERED: "1"
+    PYTHONDONTWRITEBYTECODE: "1"
+    APP_UID: "${APP_UID:-1000}"
+    APP_GID: "${APP_GID:-1000}"
+    LOG_DIR: /var/log/py_base
+    SCHEDULER_MODULE: ${SCHEDULER_MODULE:-web.scheduler}
+  volumes:
+    - ../:/projects/py_base
+    - /etc/py_base/.env:/etc/py_base/.env:ro
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 30s
+  logging: *default-logging
+  networks:
+    - app
+
+
+services:
+
+  web:
+    <<: *python-app
+    command: ["bash", "bin/run_web.sh"]
+    ports:
+      - 127.0.0.1:${WEB_HTTP_PORT:-8000}:8000
+    expose:
+      - 8000
+    stop_grace_period: 120s
+    volumes:
+      - ../:/projects/py_base
+      - /etc/py_base/.env:/etc/py_base/.env:ro
+      - ${HOST_LOG_DIR:-/var/log/py_base}/web:/var/log/py_base/web
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/system/time', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  scheduler:
+    <<: *python-app
+    command: ["bash", "bin/run_scheduler.sh"]
+    stop_grace_period: 120s
+    volumes:
+      - ../:/projects/py_base
+      - /etc/py_base/.env:/etc/py_base/.env:ro
+      - ${HOST_LOG_DIR:-/var/log/py_base}/scheduler:/var/log/py_base/scheduler
+
+  # Nginx 反向代理（可选）
+  nginx:
+    image: nginx:stable
+    restart: unless-stopped
+    init: true
+    expose:
+      - 80
+      - 443
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./config/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./config/nginx/ssl:/etc/nginx/ssl:ro
+      - ./config/nginx/www/html:/usr/share/nginx/html:ro
+      - ${HOST_LOG_DIR:-/var/log/py_base}/nginx:/var/log/nginx
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      app:
+        ipv4_address: ${DOCKER_NGINX_IP:-172.30.0.10}
+    logging: *default-logging
+
+  # 独立日志轮转
+  logrotate:
+    build:
+      context: .
+      dockerfile: Dockerfile.logrotate
+    image: py_base-logrotate:latest
+    restart: unless-stopped
+    init: true
+    environment:
+      TZ: Asia/Shanghai
+      LOGROTATE_INTERVAL: ${LOGROTATE_INTERVAL:-3600}
+    volumes:
+      - ${HOST_LOG_DIR:-/var/log/py_base}:/var/log/py_base
+      - logrotate-state:/var/lib/logrotate
+    logging: *default-logging
+
+networks:
+  app:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${DOCKER_NETWORK_SUBNET:-172.30.0.0/24}
+
+volumes:
+  logrotate-state:

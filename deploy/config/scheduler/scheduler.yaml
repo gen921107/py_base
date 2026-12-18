@@ -1,0 +1,22 @@
+timezone: Asia/Shanghai
+
+defaults:
+  max_instances: 1
+  misfire_grace_time: 60
+  coalesce: true
+
+tasks:
+  - name: demo_python
+    enabled: true
+    trigger: interval
+    seconds: 10
+    command: python -m bin.demo
+    log_file: /var/log/py_base/scheduler/demo_python.log
+
+  - name: demo_shell
+    enabled: true
+    trigger: cron
+    hour: 2
+    minute: 0
+    command: echo "Shell task executed at $(date '+%F %T')"
+    log_file: /var/log/py_base/scheduler/demo_shell.log
